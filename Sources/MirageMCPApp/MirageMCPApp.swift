@@ -212,7 +212,7 @@ struct ContentView: View {
 
             Section {
                 if store.settings.imageFolders.isEmpty {
-                    Text("None. Image Importer can only read images in the folder the composition is saved in.")
+                    Text("None. Compositions can only be saved in ~/Documents/Mirage MCP, and Image Importer can only read images in the folder the composition is saved in.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 ForEach(store.settings.imageFolders, id: \.self) { path in
@@ -227,9 +227,9 @@ struct ContentView: View {
                 }
                 Button("Add Folder…") { chooseFolder() }
             } header: {
-                Text("Image folders")
+                Text("Allowed folders")
             } footer: {
-                Text("Image Importer may read images in these folders, besides the composition's own folder.")
+                Text("AI can save compositions in these folders and ~/Documents/Mirage MCP, and Image Importer may read images in these folders and the composition's own folder.")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 

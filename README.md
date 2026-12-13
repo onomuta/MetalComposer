@@ -194,8 +194,8 @@ player.encode(into: layerTexture, time: layerTime, commandBuffer: commandBuffer,
 1. Mirage MCP を開き、「AI clients」で登録します。
    - **Claude Desktop**：「Register…」を押します。書き込む内容を確認してから登録し、元の設定の控えを残します。登録後に Claude Desktop を再起動してください。
    - **Claude Code**：`claude` コマンドが入っていれば「Register…」で登録できます。なければ表示されたコマンドをコピーして、ターミナルで実行します。
-2. 画像を使わせたいフォルダがあれば、「Image folders」で追加します。
-3. Claude に「パーティクルが噴き出す作品を作って ~/Documents/VJ/mcomp/fountain.mcomp に保存して」のように頼みます。
+2. 作品を保存させたいフォルダや、画像を使わせたいフォルダがあれば、「Allowed folders」で追加します。`~/Documents/Mirage MCP` には追加しなくても保存できます。
+3. Claude に「パーティクルが噴き出す作品を作って fountain.mcomp に保存して」のように頼みます（`~/Documents/Mirage MCP/fountain.mcomp` に保存されます）。
 4. Mirage MCP の「Activity」に、AI が呼んだ道具・描いた絵・保存した作品が出ます。保存した作品は「Open」で Mirage Composer で開けます。
 5. AI に操作させたくないときは、上のスイッチを切ります。切っている間、AI からの呼び出しはすべて断られます。
 
@@ -217,13 +217,14 @@ player.encode(into: layerTexture, time: layerTime, commandBuffer: commandBuffer,
 | `connect` | 出力を入力につなぎます |
 | `set_params` | 入力の値を設定します。色は `[r, g, b, a]` か `"#RRGGBB"`、メニューは選択肢の名前で指定できます |
 | `render` | 指定した時刻の絵を PNG で返します（問題の一覧付き） |
-| `save_composition` | `.mcomp` に保存します。エディタで開いて手直しできます |
+| `save_composition` | `.mcomp` に保存します（保存できる場所は下を参照）。エディタで開いて手直しできます |
 
 作品はサーバーのメモリ上で編集し、保存したときにファイルに書き込みます。エディタで開いている作品を外から書き換えても、エディタは自動では読み直しません。
 
 安全のため、AI ができることを絞っています。
 - 保存できるのは `.mcomp` ファイルだけです。既にあるファイルは、`overwrite` を指定したときだけ上書きします。
-- Image Importer が読めるのは、作品の保存先フォルダの中と、Mirage MCP の「Image folders」（または `--allow-images <フォルダ>`）で許可したフォルダの中の画像だけです。
+- 保存できる場所は、`~/Documents/Mirage MCP` と、Mirage MCP の「Allowed folders」（または `--allow-images <フォルダ>`）で許可したフォルダの中だけです。相対パスは `~/Documents/Mirage MCP` からの位置になります。
+- Image Importer が読めるのは、作品の保存先フォルダの中と、許可したフォルダの中の画像だけです。保存先が許可した場所に限られるので、AI が作品をよそに保存してそこの画像を読むことはできません。
 - マイクを使う Audio Input と Audio Spectrum は使えません。
 - 1 回の描画が 15 秒を超えると打ち切ります。
 

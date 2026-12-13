@@ -6,9 +6,13 @@ import XCTest
 final class MCPServerTests: XCTestCase {
     private var server: MCPServer!
     private var nextID = 0
+    /// The server's work folder (where it may always save), instead of ~/Documents/Mirage MCP.
+    private var work: URL!
 
     override func setUpWithError() throws {
-        server = try MCPServer(support: nil) // never touch the real app settings or record
+        work = FileManager.default.temporaryDirectory.appendingPathComponent("mcp-work-\(UUID().uuidString)")
+        addTeardownBlock { [work] in try? FileManager.default.removeItem(at: work!) }
+        server = try MCPServer(workFolder: work, support: nil) // never touch the real app settings or record
     }
 
     private func request(_ method: String, _ params: [String: Any] = [:]) throws -> [String: Any] {
@@ -68,8 +72,7 @@ final class MCPServerTests: XCTestCase {
         XCTAssertGreaterThan(pixel[0], 240)
         XCTAssertLessThan(pixel[1], 15)
 
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("mcp-\(UUID().uuidString)")
-        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let folder = work.appendingPathComponent("new folder")
         let saved = try tool("save_composition", ["path": folder.appendingPathComponent("square").path])
         XCTAssertFalse(saved.isError)
         let file = folder.appendingPathComponent("square.mcomp")
@@ -121,8 +124,9 @@ final class MCPServerTests: XCTestCase {
 
     // MARK: Safety (what an AI may do through the server)
 
-    private func temporaryFolder() throws -> URL {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("mcp-\(UUID().uuidString)")
+    /// A new folder inside the work folder, or outside it.
+    private func temporaryFolder(inWorkFolder: Bool = true) throws -> URL {
+        let folder = (inWorkFolder ? work! : FileManager.default.temporaryDirectory).appendingPathComponent("mcp-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
         return folder
@@ -145,8 +149,34 @@ final class MCPServerTests: XCTestCase {
         XCTAssertFalse(try tool("save_composition", ["path": file, "overwrite": true]).isError)
     }
 
+    func testSavesOnlyInTheWorkFolderOrAllowedFolders() throws {
+        let outside = try temporaryFolder(inWorkFolder: false)
+        try PlayerFixtures.writePNG(to: outside.appendingPathComponent("green.png"), red: 0, green: 255, blue: 0)
+        let fm = FileManager.default
+
+        // Saving outside would make the folder's images readable, so it is refused.
+        XCTAssertTrue(try tool("save_composition", ["path": outside.appendingPathComponent("a.mcomp").path]).isError)
+        XCTAssertFalse(fm.fileExists(atPath: outside.appendingPathComponent("a.mcomp").path))
+        XCTAssertTrue(try tool("save_composition", ["path": work.appendingPathComponent("../\(outside.lastPathComponent)/b").path]).isError, "no escaping with ..")
+        XCTAssertTrue(try tool("save_composition", ["path": "../\(outside.lastPathComponent)/b"]).isError, "no escaping with a relative ..")
+        try fm.createDirectory(at: work, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: work.appendingPathComponent("link"), withDestinationURL: outside)
+        XCTAssertTrue(try tool("save_composition", ["path": work.appendingPathComponent("link/c.mcomp").path]).isError, "no escaping through a link")
+        XCTAssertFalse(fm.fileExists(atPath: outside.appendingPathComponent("c.mcomp").path))
+        let importer = try XCTUnwrap(try json(try tool("add_patch", ["type": "image-importer"]).content)["id"] as? String)
+        XCTAssertTrue(try tool("set_params", ["patch": importer, "values": ["path": outside.appendingPathComponent("green.png").path]]).isError)
+
+        // Inside the work folder, also by a relative path.
+        XCTAssertFalse(try tool("save_composition", ["path": "pieces/d"]).isError)
+        XCTAssertTrue(fm.fileExists(atPath: work.appendingPathComponent("pieces/d.mcomp").path))
+
+        // An allowed folder.
+        server = try MCPServer(imageFolders: [outside], workFolder: work, support: nil)
+        XCTAssertFalse(try tool("save_composition", ["path": outside.appendingPathComponent("sub/e.mcomp").path]).isError)
+    }
+
     func testImagesOnlyFromTheCompositionFolderOrAllowedFolders() throws {
-        let inside = try temporaryFolder(), outside = try temporaryFolder()
+        let inside = try temporaryFolder(), outside = try temporaryFolder(inWorkFolder: false)
         for folder in [inside, outside] {
             try PlayerFixtures.writePNG(to: folder.appendingPathComponent("green.png"), red: 0, green: 255, blue: 0)
         }
@@ -164,7 +194,7 @@ final class MCPServerTests: XCTestCase {
         XCTAssertFalse(try tool("render", ["width": 32, "height": 18]).isError)
 
         // A folder allowed when the server starts.
-        let allowed = try MCPServer(imageFolders: [outside], support: nil)
+        let allowed = try MCPServer(imageFolders: [outside], workFolder: work, support: nil)
         server = allowed
         let other = try XCTUnwrap(try json(try tool("add_patch", ["type": "image-importer"]).content)["id"] as? String)
         XCTAssertFalse(try tool("set_params", ["patch": other, "values": ["path": outside.appendingPathComponent("green.png").path]]).isError)

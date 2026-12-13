@@ -12,8 +12,10 @@ package final class MCPServer {
 
     /// `imageFolders`: folders Image Importer may read from besides the composition's folder.
     /// `support`: the settings and activity record shared with the Mirage MCP app (nil for neither).
-    package init(imageFolders: [URL] = [], support: SupportFiles? = .standard) throws {
-        tools = ToolBox(session: try Session(imageFolders: imageFolders), support: support)
+    /// `workFolder`: where compositions may always be saved (~/Documents/Mirage MCP when nil).
+    package init(imageFolders: [URL] = [], workFolder: URL? = nil, support: SupportFiles? = .standard) throws {
+        tools = ToolBox(session: try Session(imageFolders: imageFolders, workFolder: workFolder ?? Session.defaultWorkFolder),
+                        support: support)
     }
 
     /// Folders given as `--allow-images <folder>` (repeatable).

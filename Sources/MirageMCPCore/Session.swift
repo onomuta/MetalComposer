@@ -15,16 +15,26 @@ final class Session {
     private let imageFolders: [URL]
     /// More folders, from the Mirage MCP app's settings (re-read before every tool call).
     var settingsImageFolders: [URL] = []
+    /// Where compositions may always be saved: ~/Documents/Mirage MCP unless given.
+    let workFolder: URL
+
+    /// ~/Documents/Mirage MCP
+    static var defaultWorkFolder: URL {
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Documents")
+        return documents.appendingPathComponent("Mirage MCP", isDirectory: true)
+    }
 
     /// Patches that would use the Mac's hardware outside the editor (the microphone).
     static let unavailableTypes: Set<String> = ["audio-input", "audio-spectrum"]
     /// The longest a render call may take.
     static let renderTimeLimit: TimeInterval = 15
 
-    init(imageFolders: [URL] = []) throws {
+    init(imageFolders: [URL] = [], workFolder: URL = Session.defaultWorkFolder) throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw ToolError("No Metal device") }
         engine = try MetalComposerEngine(device: device)
         self.imageFolders = imageFolders.map { $0.standardizedFileURL.resolvingSymlinksInPath() }
+        self.workFolder = workFolder
         newComposition(withClear: true)
     }
 
@@ -38,12 +48,22 @@ final class Session {
         return withClear ? root.put(ClearPatch.self, 560, 40, ["color": .color(SIMD4(0, 0, 0, 1))]) : nil
     }
 
-    /// Saves as a .mcomp file. Only .mcomp files are written, and an existing file only with `overwrite`.
+    /// Saves as a .mcomp file. Only .mcomp files are written, an existing file only with `overwrite`,
+    /// and only inside the work folder or an allowed image folder: the folder a composition is saved
+    /// in becomes readable by Image Importer, so saving can't be a way to reach other folders.
+    /// A relative path is relative to the work folder.
     func save(to path: String, overwrite: Bool) throws -> URL {
-        var url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL
+        let expanded = (path as NSString).expandingTildeInPath
+        var url = (expanded.hasPrefix("/") ? URL(fileURLWithPath: expanded) : workFolder.appendingPathComponent(expanded))
+            .standardizedFileURL
         if url.pathExtension.isEmpty { url.appendPathExtension("mcomp") }
         guard url.pathExtension.lowercased() == "mcomp" else {
             throw ToolError("Compositions are saved as .mcomp files; \(url.lastPathComponent) isn't one")
+        }
+        url = Self.resolvingExistingPart(of: url)
+        let folders = [Self.resolvingExistingPart(of: workFolder.standardizedFileURL)] + allowedImageFolders
+        guard folders.contains(where: { Self.isInside(url, $0) }) else {
+            throw ToolError("Compositions may only be saved in \(folders.map(\.path).joined(separator: ", ")) or folders inside them (folders allowed in the Mirage MCP app or with --allow-images); \(url.path) is outside them")
         }
         var isDirectory: ObjCBool = false
         if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) {
@@ -99,6 +119,26 @@ final class Session {
 
     // MARK: Files Image Importer may read
 
+    /// Folders allowed with --allow-images or in the app's settings, resolved.
+    private var allowedImageFolders: [URL] {
+        imageFolders + settingsImageFolders.map { $0.standardizedFileURL.resolvingSymlinksInPath() }
+    }
+
+    /// Whether `url` is inside `folder` (both resolved).
+    private static func isInside(_ url: URL, _ folder: URL) -> Bool {
+        url.path.hasPrefix(folder.path.hasSuffix("/") ? folder.path : folder.path + "/")
+    }
+
+    /// `url` with symbolic links resolved in the part of it that exists (the rest is created later).
+    static func resolvingExistingPart(of url: URL) -> URL {
+        var existing = url, rest: [String] = []
+        while !FileManager.default.fileExists(atPath: existing.path), existing.pathComponents.count > 1 {
+            rest.insert(existing.lastPathComponent, at: 0)
+            existing.deleteLastPathComponent()
+        }
+        return rest.reduce(existing.resolvingSymlinksInPath()) { $0.appendingPathComponent($1) }
+    }
+
     /// The image file an Image Importer path refers to, if it may be read: inside the composition's
     /// folder (once saved) or a folder allowed with --allow-images, and an image type.
     func checkedImage(_ path: String) throws -> URL {
@@ -112,9 +152,9 @@ final class Session {
             throw ToolError("\(path) is relative: save the composition first (it is relative to the composition's folder)")
         }
         let resolved = url.standardizedFileURL.resolvingSymlinksInPath()
-        let folders = imageFolders + settingsImageFolders.map { $0.standardizedFileURL.resolvingSymlinksInPath() }
+        let folders = allowedImageFolders
             + [fileURL?.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()].compactMap { $0 }
-        guard folders.contains(where: { resolved.path.hasPrefix($0.path.hasSuffix("/") ? $0.path : $0.path + "/") }) else {
+        guard folders.contains(where: { Self.isInside(resolved, $0) }) else {
             let allowed = folders.map(\.path)
             throw ToolError("Image Importer may only read images in the composition's folder or folders allowed in the Mirage MCP app or with --allow-images (\(allowed.isEmpty ? "none yet: save the composition first" : allowed.joined(separator: ", "))); \(resolved.path) is outside them")
         }

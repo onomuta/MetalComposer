@@ -73,9 +73,9 @@ final class ToolBox {
         ],
         [
             "name": "save_composition",
-            "description": "Saves the composition as a .mcomp file (the extension is added if missing). Open it in Mirage Composer to edit it by hand.",
+            "description": "Saves the composition as a .mcomp file (the extension is added if missing). Open it in Mirage Composer to edit it by hand. Compositions can be saved only in ~/Documents/Mirage MCP or a folder the user allowed in the Mirage MCP app (or with --allow-images), or folders inside them; a relative path is relative to ~/Documents/Mirage MCP.",
             "inputSchema": object([
-                "path": ["type": "string", "description": "File path ending in .mcomp (added if there is no extension); ~ is expanded."],
+                "path": ["type": "string", "description": "File path ending in .mcomp (added if there is no extension); ~ is expanded. Relative paths are relative to ~/Documents/Mirage MCP."],
                 "overwrite": ["type": "boolean", "description": "Replace an existing .mcomp file (default false)."],
             ], required: ["path"]),
         ],

@@ -35,14 +35,14 @@ final class MCPSupportFilesTests: XCTestCase {
     }
 
     func testNoAppFolderNoRecord() throws {
-        let server = try MCPServer(support: support)
+        let server = try MCPServer(workFolder: folder, support: support)
         XCTAssertFalse(try call(server, "add_patch", ["type": "lfo"]).isError)
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "nothing is created without the app")
     }
 
     func testRecordsEachCallWithShortenedArgumentsAndThumbnails() throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let server = try MCPServer(support: support)
+        let server = try MCPServer(workFolder: folder, support: support)
         _ = try call(server, "add_patch", ["type": "text-image", "values": ["text": String(repeating: "x", count: 5000)]])
         _ = try call(server, "add_patch", ["type": "no-such-patch"])
         _ = try call(server, "render", ["times": [0, 1], "width": 64, "height": 36])
@@ -67,7 +67,7 @@ final class MCPSupportFilesTests: XCTestCase {
     }
 
     func testPausedRefusesEverythingAndFailsSafe() throws {
-        let server = try MCPServer(support: support)
+        let server = try MCPServer(workFolder: folder, support: support)
         try writeSettings(SupportFiles.Settings(paused: true))
         let paused = try call(server, "add_patch", ["type": "lfo"])
         XCTAssertTrue(paused.isError)
@@ -87,7 +87,7 @@ final class MCPSupportFilesTests: XCTestCase {
         let images = folder.appendingPathComponent("images")
         try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
         try PlayerFixtures.writePNG(to: images.appendingPathComponent("green.png"), red: 0, green: 255, blue: 0)
-        let server = try MCPServer(support: support)
+        let server = try MCPServer(workFolder: folder, support: support)
         let id = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(try call(server, "add_patch", ["type": "image-importer"]).text.utf8)) as? [String: Any])["id"] as? String
         let path = images.appendingPathComponent("green.png").path
         XCTAssertTrue(try call(server, "set_params", ["patch": try XCTUnwrap(id), "values": ["path": path]]).isError)
@@ -107,7 +107,7 @@ final class MCPSupportFilesTests: XCTestCase {
 
     func testTrimKeepsTheNewestEntriesAndTheirThumbnails() throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let server = try MCPServer(support: support)
+        let server = try MCPServer(workFolder: folder, support: support)
         _ = try call(server, "render", ["width": 32, "height": 18])
         for _ in 0..<5 { _ = try call(server, "add_patch", ["type": "lfo"]) }
         _ = try call(server, "render", ["width": 32, "height": 18])
