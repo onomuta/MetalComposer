@@ -18,7 +18,9 @@ struct InspectorView: View {
 
     var body: some View {
         if let node = composition.singleSelection {
-            NodeInspector(node: node, composition: composition).id(node.id)
+            // Kept, not rebuilt, when the selection moves to another patch: rows with the same
+            // keys are reused, which makes selecting faster (the viewer draws on the main thread).
+            NodeInspector(node: node, composition: composition)
         } else if composition.selection.count > 1 {
             VStack(spacing: 10) {
                 Text("\(composition.selection.count) patches selected").font(.headline)
@@ -64,6 +66,7 @@ private struct NodeInspector: View {
                 TextField(loc(node is PublishedPortPatch ? "Port Name" : "Name"), text: Binding(
                     get: { node.customTitle ?? "" },
                     set: { composition.rename(node, $0) }), prompt: Text(node.title))
+                    .id(node.id) // text being typed belongs to this patch: see inputRow
                 if node.subgraph != nil {
                     HStack {
                         Button(loc("Open %@  (%@)", node.displayTitle, loc(Self.doubleClick))) { composition.enter(node) }
@@ -113,6 +116,7 @@ private struct NodeInspector: View {
             }
         }
         .formStyle(.grouped)
+        .onChange(of: node.id) { _, _ in choosingFileFor = nil }
     }
 
     @ViewBuilder
@@ -135,6 +139,9 @@ private struct NodeInspector: View {
         }
     }
 
+    /// The inspector is reused when the selection moves to another patch, but text fields are
+    /// not (`.id(node.id)`): text still being typed when the selection changes must go to the
+    /// patch it was typed for, never the newly selected one.
     @ViewBuilder
     private func inputRow(_ spec: PortSpec) -> some View {
         if spec.isPort, let conn = composition.graph.connection(into: PortRef(node: node.id, port: spec.key)),
@@ -182,6 +189,7 @@ private struct NodeInspector: View {
                         let value = Double(trimmed).flatMap { Self.canonical($0) == trimmed ? Value.number($0) : nil }
                         composition.setParam(node, spec.key, value ?? .string(text))
                     }), prompt: Text("number or text"))
+                    .id(node.id)
             }
         }
     }
@@ -209,6 +217,7 @@ private struct NodeInspector: View {
                 TextField("", value: numberBinding(spec), format: .number.precision(.fractionLength(0...4)))
                     .multilineTextAlignment(.trailing)
                     .frame(width: 70)
+                    .id(node.id)
                 Knob(value: numberBinding(spec), range: spec.range, limits: spec.limits, step: spec.step,
                      defaultValue: spec.defaultValue.number)
             }
@@ -244,6 +253,7 @@ private struct NodeInspector: View {
                     Button("Reset") { composition.setParam(node, spec.key, spec.defaultValue) }.controlSize(.small)
                 }
                 CodeEditor(text: stringBinding(spec))
+                    .id(node.id) // its own undo history belongs to one patch
                     .frame(minHeight: 260)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
             }
@@ -293,6 +303,7 @@ private struct NodeInspector: View {
             }
         } else {
             TextField(spec.name, text: stringBinding(spec))
+                .id(node.id)
         }
     }
 }

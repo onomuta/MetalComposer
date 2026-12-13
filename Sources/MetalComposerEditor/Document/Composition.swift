@@ -25,7 +25,15 @@ final class Composition: ObservableObject {
 
     static let pasteboardType = "dev.metalcomposer.patches"
 
-    func touch() { objectWillChange.send() }
+    /// Changes on every edit but not on selection changes: for views that only show edit state,
+    /// such as the Undo and Redo menu items (rebuilding the menu bar on every click is slow).
+    let edits = Edits()
+    final class Edits: ObservableObject {}
+
+    func touch() {
+        objectWillChange.send()
+        edits.objectWillChange.send()
+    }
 
     // MARK: Navigation
 

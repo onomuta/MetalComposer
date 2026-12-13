@@ -205,7 +205,7 @@ public struct MetalComposerApp: App {
                 }
             }
             CommandGroup(replacing: .undoRedo) {
-                UndoCommands(composition: state.composition)
+                UndoCommands(composition: state.composition, edits: state.composition.edits)
             }
             CommandGroup(replacing: .pasteboard) {
                 let c = state.composition
@@ -312,7 +312,8 @@ private struct LibraryCommands: View {
 }
 
 private struct UndoCommands: View {
-    @ObservedObject var composition: Composition
+    let composition: Composition
+    @ObservedObject var edits: Composition.Edits
 
     var body: some View {
         let um = composition.undoManager
