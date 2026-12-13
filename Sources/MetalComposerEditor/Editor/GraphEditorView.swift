@@ -308,12 +308,15 @@ struct GraphEditorView: View {
                     let dx = p.x - start.x, dy = p.y - start.y
                     for (id, o) in origins { graph.node(id)?.position = CGPoint(x: o.x + dx, y: o.y + dy) }
                     drag = .move(start: start, origins: origins, moved: moved, clicked: clicked)
-                    composition.touch()
+                    // Only the canvas shows positions: redrawing just it keeps the rest of the window
+                    // (and the viewer, which draws on the main thread) from updating on every step.
+                    redrawTick += 1
                 case .marquee(let start, _, let base):
                     drag = .marquee(start: start, current: p, base: base)
                     let rect = CGRect(x: min(start.x, p.x), y: min(start.y, p.y),
                                       width: abs(p.x - start.x), height: abs(p.y - start.y))
-                    composition.selection = base.union(graph.nodes.filter { NodeLayout.frame($0).intersects(rect) }.map(\.id))
+                    let selection = base.union(graph.nodes.filter { NodeLayout.frame($0).intersects(rect) }.map(\.id))
+                    if selection != composition.selection { composition.selection = selection }
                 case .connect(let from, _):
                     drag = .connect(from: from, current: p)
                 case .resize(let id, let start, let origin, var moved):
@@ -322,7 +325,7 @@ struct GraphEditorView: View {
                     comment.params["width"] = .number(max(CommentPatch.minSize.width, origin.width + p.x - start.x))
                     comment.params["height"] = .number(max(CommentPatch.minSize.height, origin.height + p.y - start.y))
                     drag = .resize(id: id, start: start, origin: origin, moved: moved)
-                    composition.touch()
+                    redrawTick += 1
                 case .ignore, nil:
                     break
                 }
@@ -337,7 +340,9 @@ struct GraphEditorView: View {
                         composition.connect(from: out, to: inp, undoable: !detachedWire)
                     }
                 case .move(_, _, let moved, let clicked):
-                    if !moved { handleClick(on: clicked) }
+                    if moved { composition.touch() } else { handleClick(on: clicked) }
+                case .resize(_, _, _, let moved):
+                    if moved { composition.touch() }
                 case .pan:
                     // A tap on the background (iOS pans instead of selecting) clears the selection.
                     if Self.backgroundDragPans, hypot(value.translation.width, value.translation.height) < 3 {

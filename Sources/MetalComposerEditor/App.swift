@@ -173,9 +173,22 @@ final class AppState: ObservableObject {
 
 }
 
+#if os(macOS)
+/// The window title: the document's name. Observes only what it shows.
+private struct DocumentTitle: ViewModifier {
+    @ObservedObject var composition: Composition
+
+    func body(content: Content) -> some View {
+        content.navigationTitle(composition.fileURL?.deletingPathExtension().lastPathComponent ?? "Mirage Composer")
+    }
+}
+#endif
+
 struct ContentView: View {
     @ObservedObject var state: AppState
-    @ObservedObject var composition: Composition
+    /// Not observed: the views below observe it themselves. Observing it here would rebuild the
+    /// whole window on every edit, on the main thread the viewer draws on.
+    let composition: Composition
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
     #endif
@@ -242,7 +255,7 @@ struct ContentView: View {
         }
         #if os(macOS)
         .onAppear { state.reopenMainWindow = { openWindow(id: "main") } }
-        .navigationTitle(composition.fileURL?.deletingPathExtension().lastPathComponent ?? "Mirage Composer")
+        .modifier(DocumentTitle(composition: composition))
         #endif
         .alert(item: $state.alert) { alert in
             Alert(title: Text(alert.title), message: Text(alert.message))
