@@ -501,13 +501,36 @@ package final class MetalShaderPatch: Patch {
          .string("source", "Source", ShaderLibrary.defaultUserShader, isPort: false, multiline: true)]
     }
 
+    /// The last pipeline that compiled, drawn while a newer source compiles in the background.
+    private var lastPipeline: MTLRenderPipelineState?
+    /// The source being compiled in the background for this patch.
+    private var pendingSource: String?
+
     package override func render(_ i: Inputs, _ ctx: RenderContext) {
         guard i.bool("enable") else { return }
         let res = ctx.resources
+        let live = ctx.eval.loadsInBackground
+        var source = i.string("source")
+        // While typing, finish the compile already running before starting one for the newer text,
+        // so at most one runs per patch and the latest text wins.
+        if live, let pending = pendingSource, pending != source, res.isCompilingUserShader(pending) { source = pending }
         let pipeline: MTLRenderPipelineState
-        switch res.userShaderPipeline(source: i.string("source")) {
-        case .success(let p): pipeline = p; setStatus(nil)
-        case .failure(let e): setStatus(e.message); return
+        switch res.userShaderPipeline(source: source, inBackground: live) {
+        case .ready(let p):
+            pipeline = p
+            pendingSource = nil
+            lastPipeline = p
+            setStatus(nil)
+        case .failed(let e):
+            pendingSource = nil
+            setStatus(e.message)
+            // Live, keep showing the last shader that compiled while the text is being fixed.
+            guard live, let last = lastPipeline else { return }
+            pipeline = last
+        case .compiling:
+            pendingSource = source
+            guard let last = lastPipeline else { return }
+            pipeline = last
         }
         let size = ctx.targetSize
         let m = ctx.eval.mouse

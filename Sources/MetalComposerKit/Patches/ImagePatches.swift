@@ -57,6 +57,7 @@ package final class ImageImporterPatch: Patch {
         if preset > 0, preset < Self.presets.count {
             let key = "\(preset)|\(i.number("thickness"))|\(i.number("glow"))|\(i.number("glowIntensity"))"
             if key != loadedPreset {
+                loadGeneration += 1 // drop a file still loading in the background
                 loadedPreset = key
                 loadedPath = nil
                 loadedData = nil
@@ -76,14 +77,9 @@ package final class ImageImporterPatch: Patch {
             if data != loadedData {
                 loadedData = data
                 loadedPath = nil
-                texture = nil
-                do {
+                startLoading(ctx, failure: { loc("Could not load the embedded image: %@", $0) }) { loader in
                     guard let bytes = Data(base64Encoded: data) else { throw CocoaError(.fileReadCorruptFile) }
-                    texture = try ctx.resources.textureLoader.newTexture(
-                        data: bytes, options: [.SRGB: false, .origin: MTKTextureLoader.Origin.topLeft])
-                    setStatus(nil)
-                } catch {
-                    setStatus(loc("Could not load the embedded image: %@", error.localizedDescription))
+                    return try loader.newTexture(data: bytes, options: Self.loadOptions)
                 }
             }
             return ["image": .image(texture)]
@@ -97,21 +93,55 @@ package final class ImageImporterPatch: Patch {
         }
         if path != loadedPath {
             loadedPath = path
-            texture = nil
             if path.isEmpty {
+                loadGeneration += 1
+                texture = nil
                 setStatus(nil)
             } else {
-                do {
-                    texture = try ctx.resources.textureLoader.newTexture(
-                        URL: URL(fileURLWithPath: path),
-                        options: [.SRGB: false, .origin: MTKTextureLoader.Origin.topLeft])
-                    setStatus(nil)
-                } catch {
-                    setStatus(loc("Could not load image: %@", error.localizedDescription))
+                startLoading(ctx, failure: { loc("Could not load image: %@", $0) }) { loader in
+                    try loader.newTexture(URL: URL(fileURLWithPath: path), options: Self.loadOptions)
                 }
             }
         }
         return ["image": .image(texture)]
+    }
+
+    private static let loadOptions: [MTKTextureLoader.Option: Any] = [.SRGB: false, .origin: MTKTextureLoader.Origin.topLeft]
+
+    /// Bumped by every new load, so a background load that finishes after a newer one started is dropped.
+    private var loadGeneration = 0
+
+    /// Loads the texture right away, or (in the editor's viewer) in the background while the previous
+    /// image stays on screen, so picking a large file doesn't stall playback.
+    private func startLoading(_ ctx: EvalContext, failure: @escaping (String) -> String,
+                              _ load: @escaping (MTKTextureLoader) throws -> MTLTexture) {
+        loadGeneration += 1
+        let loader = ctx.resources.textureLoader
+        guard ctx.loadsInBackground else {
+            texture = nil
+            do {
+                texture = try load(loader)
+                setStatus(nil)
+            } catch {
+                setStatus(failure(error.localizedDescription))
+            }
+            return
+        }
+        let generation = loadGeneration
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try load(loader) }
+            DispatchQueue.main.async {
+                guard let self, self.loadGeneration == generation else { return }
+                switch result {
+                case .success(let t):
+                    self.texture = t
+                    self.setStatus(nil)
+                case .failure(let error):
+                    self.texture = nil
+                    self.setStatus(failure(error.localizedDescription))
+                }
+            }
+        }
     }
 
     /// Matches `PresetUniforms` in ShaderLibrary.
@@ -355,14 +385,18 @@ package final class CoreImageFilterPatch: Patch {
     }
     package override class var outputSpecs: [PortSpec] { [.image("image", "Image")] }
 
-    private var output: MTLTexture?
+    /// One output per Iterator pass: every pass's image must survive until the passes are drawn.
+    private var outputs = EffectOutputs()
 
     package override func evaluate(_ i: Inputs, _ ctx: EvalContext) -> [String: Value] {
         guard let src = i.image("image") else { return ["image": .image(nil)] }
+        let key = EffectOutputs.key(ctx)
+        var output = outputs.images[key]
         if output == nil || output!.width != src.width || output!.height != src.height {
             let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: src.width, height: src.height, mipmapped: false)
             desc.usage = [.shaderRead, .shaderWrite, .renderTarget]
             output = ctx.device.makeTexture(descriptor: desc)
+            outputs.images[key] = output
         }
         let space = ctx.resources.colorSpace
         guard let out = output, var image = CIImage(mtlTexture: src, options: [.colorSpace: space]) else {
@@ -385,4 +419,6 @@ package final class CoreImageFilterPatch: Patch {
                                        bounds: extent, colorSpace: space)
         return ["image": .image(out)]
     }
+
+    package override func reset() { outputs = EffectOutputs() }
 }

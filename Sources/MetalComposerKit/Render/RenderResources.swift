@@ -52,7 +52,20 @@ package final class RenderResources {
     /// Folder that relative file paths (Image Importer) are resolved against: the composition's folder.
     package var baseDirectory: URL?
 
+    /// Compiled user shaders by source, least recently used first.
     private var userShaders: [String: Result<MTLRenderPipelineState, ShaderCompileError>] = [:]
+    private var userShaderOrder: [String] = []
+    private static let userShaderLimit = 64
+    /// Sources being compiled in the background.
+    private var compilingShaders: Set<String> = []
+    private static let shaderQueue = DispatchQueue(label: "MetalComposer.shaderCompile", qos: .userInitiated)
+
+    package enum UserShaderState {
+        case ready(MTLRenderPipelineState)
+        case failed(ShaderCompileError)
+        /// Being compiled in the background (only when asked for with `inBackground`).
+        case compiling
+    }
 
     package enum Blend { case none, over, add }
 
@@ -124,20 +137,61 @@ package final class RenderResources {
         return try device.makeRenderPipelineState(descriptor: d)
     }
 
-    /// Compiles (or returns the cached) pipeline for a user-written fragment shader.
-    package func userShaderPipeline(source: String) -> Result<MTLRenderPipelineState, ShaderCompileError> {
-        if let cached = userShaders[source] { return cached }
-        if userShaders.count > 64 { userShaders.removeAll() }
-        let result: Result<MTLRenderPipelineState, ShaderCompileError>
+    /// The pipeline for a user-written fragment shader, compiled on first use. With `inBackground`
+    /// an uncompiled source is compiled off the calling thread and `.compiling` is returned until it is
+    /// ready; otherwise it is compiled right away. Call from one thread (the main thread).
+    package func userShaderPipeline(source: String, inBackground: Bool = false) -> UserShaderState {
+        if let cached = userShaders[source] {
+            if let i = userShaderOrder.lastIndex(of: source), i != userShaderOrder.count - 1 {
+                userShaderOrder.remove(at: i)
+                userShaderOrder.append(source)
+            }
+            return Self.state(cached)
+        }
+        guard inBackground else {
+            let result = Self.compileUserShader(source, device: device)
+            store(result, for: source)
+            return Self.state(result)
+        }
+        if compilingShaders.insert(source).inserted {
+            let device = device
+            Self.shaderQueue.async { [weak self] in
+                let result = Self.compileUserShader(source, device: device)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.compilingShaders.remove(source)
+                    self.store(result, for: source)
+                }
+            }
+        }
+        return .compiling
+    }
+
+    /// Whether `source` is being compiled in the background.
+    package func isCompilingUserShader(_ source: String) -> Bool { compilingShaders.contains(source) }
+
+    private func store(_ result: Result<MTLRenderPipelineState, ShaderCompileError>, for source: String) {
+        if userShaders.updateValue(result, forKey: source) == nil { userShaderOrder.append(source) }
+        while userShaderOrder.count > Self.userShaderLimit {
+            userShaders[userShaderOrder.removeFirst()] = nil
+        }
+    }
+
+    private static func state(_ result: Result<MTLRenderPipelineState, ShaderCompileError>) -> UserShaderState {
+        switch result {
+        case .success(let p): return .ready(p)
+        case .failure(let e): return .failed(e)
+        }
+    }
+
+    private static func compileUserShader(_ source: String, device: MTLDevice) -> Result<MTLRenderPipelineState, ShaderCompileError> {
         do {
             let lib = try device.makeLibrary(source: ShaderLibrary.wrapUserShader(source), options: nil)
-            result = .success(try Self.makePipeline(device: device, library: lib, vertex: "mc_vertex",
-                                                    fragment: "mc_fragment", blend: .over))
+            return .success(try makePipeline(device: device, library: lib, vertex: "mc_vertex",
+                                             fragment: "mc_fragment", blend: .over))
         } catch {
-            result = .failure(ShaderCompileError(message: Self.cleanCompilerMessage(error)))
+            return .failure(ShaderCompileError(message: cleanCompilerMessage(error)))
         }
-        userShaders[source] = result
-        return result
     }
 
     private static func cleanCompilerMessage(_ error: Error) -> String {

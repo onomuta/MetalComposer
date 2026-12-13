@@ -201,12 +201,30 @@ package final class MovieExporter: ObservableObject {
         let size = CGSize(width: s.width, height: s.height)
         let total = s.frameCount
 
-        for frame in 0..<total {
-            if cancelRequested { abandon(); throw CancellationError() }
+        // Up to `maxInFlight` frames are on the GPU at once, so the CPU evaluates the next frame while
+        // the GPU renders the previous ones; frames are written in order as they finish. Patches that
+        // update textures from the CPU already keep 3 copies for the viewer, which doesn't wait either.
+        let maxInFlight = 3
+        var inFlight: [RenderedFrame] = []
+
+        func write(_ f: RenderedFrame) async throws {
+            await f.completion.wait()
+            if let error = f.commandBuffer.error { abandon(); throw error }
             while !input.isReadyForMoreMediaData {
                 try await Task.sleep(nanoseconds: 1_000_000)
                 if cancelRequested { abandon(); throw CancellationError() }
             }
+            guard adaptor.append(f.pixelBuffer, withPresentationTime: CMTime(value: CMTimeValue(f.frame), timescale: CMTimeScale(s.fps))) else {
+                abandon()
+                throw writer.error ?? ExportError(message: loc("Couldn't write frame %ld.", f.frame + 1))
+            }
+            withExtendedLifetime(f.cvTexture) {}
+            state = .exporting(frame: f.frame + 1, total: total)
+        }
+
+        for frame in 0..<total {
+            if cancelRequested { abandon(); throw CancellationError() }
+            if inFlight.count >= maxInFlight { try await write(inFlight.removeFirst()) }
 
             guard let pool = adaptor.pixelBufferPool else { abandon(); throw writer.error ?? ExportError(message: loc("The encoder has no buffers.")) }
             var pixelBuffer: CVPixelBuffer?
@@ -236,18 +254,15 @@ package final class MovieExporter: ObservableObject {
             FrameRenderer.encodeFrame(graph: graph, context: ctx, pass: pass, targetSize: size,
                                  clearAlpha: s.codec.hasAlpha ? 0 : 1)
 
-            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-                commandBuffer.addCompletedHandler { _ in done.resume() }
-                commandBuffer.commit()
-            }
-            if let error = commandBuffer.error { abandon(); throw error }
-
-            guard adaptor.append(pixelBuffer, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(s.fps))) else {
-                abandon()
-                throw writer.error ?? ExportError(message: loc("Couldn't write frame %ld.", frame + 1))
-            }
-            withExtendedLifetime(cvTexture) {}
-            state = .exporting(frame: frame + 1, total: total)
+            let completion = GPUCompletion()
+            commandBuffer.addCompletedHandler { _ in completion.signal() }
+            commandBuffer.commit()
+            inFlight.append(RenderedFrame(frame: frame, pixelBuffer: pixelBuffer, cvTexture: cvTexture,
+                                          commandBuffer: commandBuffer, completion: completion))
+        }
+        while !inFlight.isEmpty {
+            if cancelRequested { abandon(); throw CancellationError() }
+            try await write(inFlight.removeFirst())
         }
 
         input.markAsFinished()
@@ -256,5 +271,34 @@ package final class MovieExporter: ObservableObject {
             try? FileManager.default.removeItem(at: url)
             throw writer.error ?? ExportError(message: loc("Couldn't finish the movie."))
         }
+    }
+}
+
+/// A frame committed to the GPU and not yet written to the movie.
+private struct RenderedFrame {
+    let frame: Int
+    let pixelBuffer: CVPixelBuffer
+    let cvTexture: CVMetalTexture
+    let commandBuffer: MTLCommandBuffer
+    let completion: GPUCompletion
+}
+
+/// Lets the main actor await a command buffer whose completion handler was added before commit.
+@MainActor
+private final class GPUCompletion {
+    private var done = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    nonisolated func signal() {
+        Task { @MainActor in
+            self.done = true
+            self.waiter?.resume()
+            self.waiter = nil
+        }
+    }
+
+    func wait() async {
+        if done { return }
+        await withCheckedContinuation { waiter = $0 }
     }
 }

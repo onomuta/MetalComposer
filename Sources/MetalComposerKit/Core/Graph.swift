@@ -56,14 +56,30 @@ package struct NodeRecord: Codable {
 /// A set of patches and the wires between them. The root composition and every macro own one.
 /// Consumers render in the order they appear in `nodes` (their layer order).
 package final class Graph {
-    package var nodes: [Patch] = []
-    package var connections: [Connection] = []
+    package var nodes: [Patch] = [] { didSet { index = nil } }
+    package var connections: [Connection] = [] { didSet { index = nil } }
 
     package init() {}
 
+    /// Patches by ID and the output feeding each input, rebuilt only after `nodes` or `connections`
+    /// change (an Iterator evaluates its contents up to 2000 times a frame).
+    package struct Index {
+        package let patches: [UUID: Patch]
+        package let incoming: [PortRef: PortRef]
+    }
+    private var index: Index?
+
+    package var lookup: Index {
+        if let index { return index }
+        let made = Index(patches: Dictionary(nodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }),
+                         incoming: Dictionary(connections.map { ($0.to, $0.from) }, uniquingKeysWith: { a, _ in a }))
+        index = made
+        return made
+    }
+
     package func node(_ id: UUID?) -> Patch? {
         guard let id else { return nil }
-        return nodes.first { $0.id == id }
+        return lookup.patches[id]
     }
 
     package func connection(into input: PortRef) -> Connection? {
@@ -120,6 +136,28 @@ package final class Graph {
 
     package func load(_ record: GraphRecord) {
         let made = record.nodes.compactMap(Graph.makePatch)
+        let ids = Set(made.map(\.id))
+        nodes = made
+        connections = record.connections.filter { ids.contains($0.from.node) && ids.contains($0.to.node) }
+    }
+
+    /// Like `load`, but keeps the patches that are still there (same ID and type) and only gives them
+    /// the record's settings, so they keep their running state (particles, feedback images, loaded
+    /// files…). Used by undo and redo.
+    package func update(from record: GraphRecord) {
+        let existing = Dictionary(nodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let made: [Patch] = record.nodes.compactMap { r in
+            guard let patch = existing[r.id], patch.typeID == r.type else { return Graph.makePatch(r) }
+            // A fresh patch from the record gives exactly what `load` would (defaults, upgrades).
+            var flat = r
+            flat.subgraph = nil
+            guard let fresh = Graph.makePatch(flat) else { return nil }
+            patch.position = fresh.position
+            patch.params = fresh.params
+            if patch.customTitle != fresh.customTitle { patch.customTitle = fresh.customTitle }
+            if let sub = r.subgraph { patch.subgraph?.update(from: sub) }
+            return patch
+        }
         let ids = Set(made.map(\.id))
         nodes = made
         connections = record.connections.filter { ids.contains($0.from.node) && ids.contains($0.to.node) }

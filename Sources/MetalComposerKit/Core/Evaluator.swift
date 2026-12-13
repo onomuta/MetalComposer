@@ -13,14 +13,17 @@ package final class Evaluator {
     package init(graph: Graph, context: EvalContext) {
         self.graph = graph
         ctx = context
-        lookup = Dictionary(graph.nodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        incoming = Dictionary(graph.connections.map { ($0.to, $0.from) }, uniquingKeysWith: { a, _ in a })
+        let index = graph.lookup
+        lookup = index.patches
+        incoming = index.incoming
+        cache.reserveCapacity(graph.nodes.count)
     }
 
     package func inputs(for node: Patch) -> Inputs {
-        var values: [String: Value] = [:]
-        let params = node.params // read once: it's @Published, so each access goes through Combine
-        for spec in node.allInputs {
+        let specs = node.allInputs
+        var values: [String: Value] = Dictionary(minimumCapacity: specs.count)
+        let params = node.params
+        for spec in specs {
             var value = params[spec.key] ?? spec.defaultValue
             if spec.isPort, let src = incoming[PortRef(node: node.id, port: spec.key)],
                let srcNode = lookup[src.node], let out = outputs(of: srcNode)[src.port] {

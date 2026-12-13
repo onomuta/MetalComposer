@@ -109,7 +109,7 @@ final class Composition: ObservableObject {
     }
 
     private func restore(_ record: GraphRecord) {
-        root.load(record)
+        root.update(from: record)
         path = Array(path.prefix(macroChain.count))
         let ids = Set(graph.nodes.map(\.id))
         selection = selection.intersection(ids)

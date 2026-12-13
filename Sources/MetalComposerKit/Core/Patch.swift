@@ -148,6 +148,10 @@ package struct EvalContext {
     /// True in the editor's viewer: inputs a host app would fill (ONOM FLOW Input's images) show a
     /// placeholder instead of nothing. Hosts, movie export and mirage-mcp leave it off.
     package var showsPlaceholders = false
+    /// True in the editor's viewer: slow work (compiling a Metal Shader, reading an image file)
+    /// happens in the background and the patch shows its previous result meanwhile, so editing never
+    /// stalls playback. Movie export, hosts and mirage-mcp leave it off so every frame is complete.
+    package var loadsInBackground = false
     /// Current iteration when evaluated inside an Iterator.
     package var iteration: (index: Int, count: Int)? = nil
     /// Patches to evaluate even when nothing consumes them (for the inspector).
@@ -222,7 +226,9 @@ package class Patch: ObservableObject, Identifiable {
 
     package let id: UUID
     package var position: CGPoint
-    @Published package var params: [String: Value] = [:]
+    /// Not `@Published`: evaluation reads it for every patch, every frame (and every Iterator pass),
+    /// and each `@Published` read costs a runtime conformance check. Changes still notify observers.
+    package var params: [String: Value] = [:] { willSet { objectWillChange.send() } }
     @Published package var customTitle: String?
     @Published package private(set) var statusMessage: String?
     /// Outputs produced during the most recent evaluation (for the inspector and feedback loops).
@@ -241,7 +247,7 @@ package class Patch: ObservableObject, Identifiable {
     package var summary: String { type(of: self).summary }
     package var category: PatchCategory { type(of: self).category }
     /// The patch's own inputs; patches with dynamic ports override this.
-    package var ownInputs: [PortSpec] { type(of: self).inputSpecs }
+    package var ownInputs: [PortSpec] { Patch.specs(of: type(of: self)).inputs }
     /// Every input, including the Time Base setting and Patch Time port of time-based patches.
     package var allInputs: [PortSpec] { ownInputs + timeBaseInputs }
 
@@ -288,7 +294,22 @@ package class Patch: ObservableObject, Identifiable {
         reset()
         subgraph?.nodes.forEach { $0.restart() }
     }
-    package var outputPorts: [PortSpec] { type(of: self).outputSpecs }
+    package var outputPorts: [PortSpec] { Patch.specs(of: type(of: self)).outputs }
+
+    /// `inputSpecs` and `outputSpecs` build new arrays on every call; they never change, so each
+    /// type's are built once (evaluation asks for them for every patch, every frame).
+    private static var specCache: [ObjectIdentifier: (inputs: [PortSpec], outputs: [PortSpec])] = [:]
+    private static let specLock = NSLock()
+
+    private static func specs(of type: Patch.Type) -> (inputs: [PortSpec], outputs: [PortSpec]) {
+        let key = ObjectIdentifier(type)
+        specLock.lock()
+        defer { specLock.unlock() }
+        if let cached = specCache[key] { return cached }
+        let made = (type.inputSpecs, type.outputSpecs)
+        specCache[key] = made
+        return made
+    }
     package var inputPorts: [PortSpec] { allInputs.filter(\.isPort) }
     /// Whether the inspector shows this setting now (e.g. options that only apply to one mode).
     package func showsSetting(_ key: String) -> Bool { true }

@@ -2,7 +2,7 @@ import Metal
 
 /// Output textures of an image effect, one per Iterator pass (the effect runs once per pass, and
 /// each pass's image must survive until it is drawn).
-private struct EffectOutputs {
+struct EffectOutputs {
     var images: [Int: MTLTexture] = [:]
     var scratch: [Int: (MTLTexture, MTLTexture)] = [:]
 

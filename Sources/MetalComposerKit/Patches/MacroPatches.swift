@@ -145,18 +145,24 @@ package class MacroPatch: Patch {
     package override var ownInputs: [PortSpec] { type(of: self).inputSpecs + publishedInputs.map(\.publishedSpec) }
     package override var outputPorts: [PortSpec] { type(of: self).outputSpecs + publishedOutputs.map(\.publishedSpec) }
 
-    package func makeEvaluator(_ inputs: Inputs, _ ctx: EvalContext) -> Evaluator {
-        var inner = ctx
-        inner.published = [:]
+    /// Values of the published inputs, handed to the patches inside.
+    package func publishedValues(_ inputs: Inputs) -> [String: Value] {
+        var published: [String: Value] = [:]
         for proxy in publishedInputs {
-            inner.published[proxy.portKey] = inputs.values[proxy.portKey] ?? proxy.defaultValue
+            published[proxy.portKey] = inputs.values[proxy.portKey] ?? proxy.defaultValue
         }
+        return published
+    }
+
+    package func makeEvaluator(_ inputs: Inputs, _ ctx: EvalContext, published: [String: Value]? = nil) -> Evaluator {
+        var inner = ctx
+        inner.published = published ?? publishedValues(inputs)
         return Evaluator(graph: contents, context: inner)
     }
 
-    package func collectOutputs(_ evaluator: Evaluator) -> [String: Value] {
+    package func collectOutputs(_ evaluator: Evaluator, outputs: [PublishedOutputPatch]? = nil) -> [String: Value] {
         var out: [String: Value] = [:]
-        for proxy in publishedOutputs {
+        for proxy in outputs ?? publishedOutputs {
             out[proxy.portKey] = evaluator.inputs(for: proxy).values["value"]
         }
         return out
@@ -187,12 +193,15 @@ package final class IteratorPatch: MacroPatch {
     package override func execute(_ inputs: Inputs, _ ctx: EvalContext) -> PatchResult {
         let count = max(0, min(inputs.int("iterations"), 2000))
         var result = PatchResult()
+        // The same for every pass: work them out once.
+        let published = publishedValues(inputs)
+        let outputs = publishedOutputs
         for i in 0..<count {
             var c = ctx
             c.iteration = (i, count)
-            let evaluator = makeEvaluator(inputs, c)
+            let evaluator = makeEvaluator(inputs, c, published: published)
             result.commands += evaluator.drawCommands()
-            result.outputs = collectOutputs(evaluator) // outputs of the last iteration
+            result.outputs = collectOutputs(evaluator, outputs: outputs) // outputs of the last iteration
         }
         return result
     }
@@ -233,13 +242,18 @@ package final class RenderInImagePatch: MacroPatch {
     package override var category: PatchCategory { .processor }
     package override var outputPorts: [PortSpec] { type(of: self).outputSpecs }
 
-    // Two targets, alternated each frame, so the previous frame can be read while drawing the next.
-    private var targets: [MTLTexture] = []
+    /// Two targets per Iterator pass, alternated each frame, so the previous frame can be read while
+    /// drawing the next, and each pass's image survives until the passes are drawn.
+    private struct Targets {
+        var textures: [MTLTexture]
+        var current = 0
+        var lastImage: Value?
+    }
+    private var targets: [Int: Targets] = [:]
     private var depth: MTLTexture?
-    private var current = 0
 
     package override func feedbackOutputs(_ ctx: EvalContext) -> [String: Value] {
-        lastOutputs.isEmpty ? ["image": .image(ctx.resources.transparentTexture)] : lastOutputs
+        ["image": targets[EffectOutputs.key(ctx)]?.lastImage ?? .image(ctx.resources.transparentTexture)]
     }
 
     package override func execute(_ inputs: Inputs, _ ctx: EvalContext) -> PatchResult {
@@ -252,21 +266,35 @@ package final class RenderInImagePatch: MacroPatch {
         w = min(max(w, 1), 8192)
         h = min(max(h, 1), 8192)
 
-        if targets.count != 2 || targets[0].width != w || targets[0].height != h {
+        let key = EffectOutputs.key(ctx)
+        // Passes an Iterator no longer runs (its count went down) give their memory back.
+        if let count = ctx.iteration?.count, key == count - 1, targets.count > count {
+            targets = targets.filter { $0.key < count }
+        }
+        var slot = targets[key]
+        if slot == nil || slot!.textures[0].width != w || slot!.textures[0].height != h {
             let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: RenderResources.pixelFormat,
                                                                 width: w, height: h, mipmapped: false)
             desc.usage = [.renderTarget, .shaderRead]
             desc.storageMode = .private
-            targets = (0..<2).compactMap { _ in ctx.device.makeTexture(descriptor: desc) }
+            let textures = (0..<2).compactMap { _ in ctx.device.makeTexture(descriptor: desc) }
+            slot = textures.count == 2 ? Targets(textures: textures) : nil
+        }
+        if depth?.width != w || depth?.height != h {
             let dd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: RenderResources.depthFormat,
                                                               width: w, height: h, mipmapped: false)
             dd.usage = [.renderTarget]
             dd.storageMode = .private
-            depth = ctx.device.makeTexture(descriptor: dd)
+            depth = ctx.device.makeTexture(descriptor: dd) // passes run one after another, so one is enough
         }
-        guard targets.count == 2 else { return PatchResult(outputs: ["image": .image(nil)]) }
-        current ^= 1
-        let target = targets[current]
+        guard var slot else {
+            targets[key] = nil
+            return PatchResult(outputs: ["image": .image(nil)])
+        }
+        slot.current ^= 1
+        let target = slot.textures[slot.current]
+        slot.lastImage = .image(target)
+        targets[key] = slot
 
         let pass = MTLRenderPassDescriptor()
         let clear = inputs.color("clear")
@@ -291,7 +319,7 @@ package final class RenderInImagePatch: MacroPatch {
 
     package override func reset() {
         super.reset()
-        targets = []
+        targets = [:]
         depth = nil
         lastOutputs = [:]
     }
